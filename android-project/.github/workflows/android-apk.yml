@@ -1,0 +1,136 @@
+name: Build KARAL TERMINAL OS APK
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  pull_request:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-apk-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Validate, Test, Lint & Build APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          api-level: "36"
+          packages: "platforms;android-36 build-tools;36.0.0 platform-tools"
+
+      - name: Set up Gradle 8.11.1 with caching
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
+          cache-read-only: false
+
+      - name: Validate Gradle configuration
+        run: gradle --version && gradle tasks --all --no-daemon
+
+      - name: Run unit tests
+        run: gradle testDebugUnitTest --stacktrace --no-daemon
+
+      - name: Run Android Lint checks
+        run: gradle lintDebug --stacktrace --no-daemon
+
+      - name: Build Debug APK
+        run: gradle assembleDebug --stacktrace --no-daemon
+
+      - name: Check for release signing secrets
+        id: signing
+        env:
+          SIGNING_KEY_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "$SIGNING_KEY_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASSWORD" ]; then
+            echo "Decoding release keystore..."
+            echo "$SIGNING_KEY_BASE64" | base64 --decode > "${RUNNER_TEMP}/release.keystore"
+            echo "KEYSTORE_FILE=${RUNNER_TEMP}/release.keystore" >> "$GITHUB_ENV"
+            echo "has_signing=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Release signing secrets not configured. Skipping signed release APK."
+            echo "has_signing=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build signed Release APK
+        if: steps.signing.outputs.has_signing == 'true'
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: gradle assembleRelease --stacktrace --no-daemon
+
+      - name: Remove temporary keystore
+        if: always() && steps.signing.outputs.has_signing == 'true'
+        run: rm -f "${RUNNER_TEMP}/release.keystore"
+
+      - name: Locate generated APK artifacts
+        id: apks
+        run: |
+          DEBUG_APK=$(find app/build/outputs/apk/debug -type f -name "*.apk" | head -n 1 || true)
+          RELEASE_APK=$(find app/build/outputs/apk/release -type f -name "*.apk" | head -n 1 || true)
+
+          if [ -z "$DEBUG_APK" ]; then
+            echo "::error::No debug APK was generated under app/build/outputs/apk/debug"
+            exit 1
+          fi
+
+          echo "debug_apk=$DEBUG_APK" >> "$GITHUB_OUTPUT"
+          echo "Debug APK found: $DEBUG_APK"
+
+          if [ -n "$RELEASE_APK" ]; then
+            echo "release_apk=$RELEASE_APK" >> "$GITHUB_OUTPUT"
+            echo "Release APK found: $RELEASE_APK"
+          else
+            echo "release_apk=" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Upload Debug APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: karal-terminal-os-debug-apk
+          path: ${{ steps.apks.outputs.debug_apk }}
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload Release APK artifact
+        if: steps.apks.outputs.release_apk != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: karal-terminal-os-release-apk
+          path: ${{ steps.apks.outputs.release_apk }}
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload Lint report on completion
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: karal-terminal-os-lint-report
+          path: app/build/reports/lint-results-debug.html
+          if-no-files-found: ignore
+          retention-days: 14

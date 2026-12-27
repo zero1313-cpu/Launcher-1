@@ -1,0 +1,6 @@
+{
+  "name": "KARAL TERMINAL OS",
+  "description": "Interactive terminal-style Android launcher preview and complete Kotlin/Jetpack Compose Android Studio project with GitHub Actions APK build workflow.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
